@@ -39,33 +39,46 @@ export class BotserviceService {
   }
 
   async sendOrderToChats(order: any) {
-    this.logger.log(order.employer_name);
+    if (order?.source && ['group', 'vk', 'telegram'].includes(order.source)) {
+      this.logger.log(`⏭️ Skip broadcast for group source: ${order.source}`);
+      return { success: true, skipped: true };
+    }
+
+    this.logger.log(order.employer_name || order.employerName);
     const timeInfo =
       order.startTime && order.hours
         ? `с ${order.startTime} до ${calculateEndTime(order.startTime, order.hours)} (${order.hours} ч.)`
         : order.startTime || 'не указано';
 
+    const orderId = order.orderId || order._id;
+    const orderLink = orderId ? `https://nirby.ru/order/${orderId}` : null;
+    const employerLink = orderLink;
+
     let message = `
-<b>🆕 Новый заказ!</b>
+<b>🆕 Новый заказ</b>
 <b>${order.title}</b>
 
-📝 ${cleanDescription(order.description)}
-📅 ${formatDate(order.date) || 'не указано'}
-📍 ${order.address || 'не указано'}
-💰 ${order.budget || 'не указано'} ₽
-⏰ Время: ${timeInfo}
+📝 <b>Описание:</b> ${cleanDescription(order.description)}
+
+⏰ <b>Когда ждут:</b> ${timeInfo}
+📅 <b>Дата:</b> ${formatDate(order.date) || 'не указано'}
+📍 <b>Адрес:</b> ${order.address || 'не указано'}
+
+💰 <b>Оплата:</b> ${this.formatPayment(order)}
+🕒 <b>Часы:</b> ${order.hours ? `${order.hours} ч.` : 'не указано'}
+
+🔗 <b>Ссылка на заказ:</b> ${orderLink || 'не указано'}
 `;
 
     const mapLink = order.address
       ? `https://yandex.ru/maps/?text=${encodeURIComponent(order.address)}`
       : null;
-    const orderLink = `https://nirby.ru/order/${order.orderId}`;
 
     if (this.vk && this.vkChatIds.length > 0) {
       let vkMessage = this.formatForVK(message);
       if (mapLink) vkMessage += `\n📍 Посмотреть на карте: ${mapLink}`;
       // vkMessage += `\n🔗 Перейти к заказу: ${orderLink}`;
-      vkMessage += `\n➡️ Связаться с заказчиком: ${order.employerName}`;
+      if (employerLink) vkMessage += `\n➡️ Связаться с заказчиком: ${employerLink}`;
 
       for (const chat of this.vkChatIds) {
         try {
@@ -84,7 +97,7 @@ export class BotserviceService {
       const buttons: any[] = [];
       // buttons.push([{ text: '➡️ Перейти к заказу', url: orderLink }]);
       if (mapLink) buttons.push([{ text: '📍 Посмотреть на карте', url: mapLink }]);
-      buttons.push([{ text: '➡️ Связаться с заказчиком', url: order.employerName }]);
+      if (employerLink) buttons.push([{ text: '➡️ Связаться с заказчиком', url: employerLink }]);
 
       for (const chat of this.telegramChatIds) {
         try {
@@ -102,5 +115,22 @@ export class BotserviceService {
     }
 
     return { success: true };
+  }
+
+  private formatPayment(order: any): string {
+    const budget = typeof order.budget === 'number' ? order.budget : Number(order.budget);
+    const hours = typeof order.hours === 'number' ? order.hours : Number(order.hours);
+
+    if (order.paymentType === 'hourly') {
+      if (budget && hours) {
+        const rate = Math.round(budget / hours);
+        return `Почасовая (${rate}р/час, ${hours} ч = ${budget}р)`;
+      }
+      if (budget) return `Почасовая (${budget}р/час)`;
+      return 'Почасовая (не указано)';
+    }
+
+    if (budget) return `Сдельная (${budget}р)`;
+    return 'Сдельная (не указано)';
   }
 }

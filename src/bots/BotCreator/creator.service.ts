@@ -5,6 +5,7 @@ import { parseOrderWithGigaChat } from '../../shared/parser';
 import { BotserviceService } from '../../botservice/botservice.service';
 import { calculateEndTime } from '../../shared/time';
 import { cleanDescription } from '../../shared/cleaning';
+import { formatDate } from '../../shared/date';
 import { MongoClient } from 'mongodb';
 import 'dotenv/config';
 
@@ -316,13 +317,30 @@ export class CreatorService {
 
 <b>${order.title}</b>
 
-📝 ${order.description}
-📅 ${order.date || 'не указано'}
-📍 ${order.address || 'не указано'}
-💰 ${order.budget || 'не указано'} ₽
-⏰ ${time}
-
-👤 Заказчик: ${order.employer_name}
+📝 Информация заказа: ${order.description}
+📅 Дата: ${formatDate(order.date) || 'не указано'}
+⏰ Время (когда ждут человека): ${time}
+📍 Адрес: ${order.address || 'не указано'}
+💰 Цена: ${this.formatPayment(order)}
+🕒 Количество часов: ${order.hours ? `${order.hours} ч.` : 'не указано'}
+🔗 Ссылка на заказчика: ${order.employer_name || 'не указано'}
 `);
+    }
+
+    private formatPayment(order: any): string {
+        const budget = typeof order.budget === 'number' ? order.budget : Number(order.budget);
+        const hours = typeof order.hours === 'number' ? order.hours : Number(order.hours);
+
+        if (order.paymentType === 'hourly') {
+            if (budget && hours) {
+                const rate = Math.round(budget / hours);
+                return `Почасовая (${rate}р/час, ${hours} ч = ${budget}р)`;
+            }
+            if (budget) return `Почасовая (${budget}р/час)`;
+            return 'Почасовая (не указано)';
+        }
+
+        if (budget) return `Сдельная (${budget}р)`;
+        return 'Сдельная (не указано)';
     }
 }
