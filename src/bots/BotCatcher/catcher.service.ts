@@ -5,6 +5,7 @@ import { parseOrderWithGigaChat } from '../../shared/parser';
 import { calculateEndTime } from '../../shared/time';
 import { cleanDescription } from '../../shared/cleaning';
 import { generateOrderId } from '../../shared/order-id';
+import { formatDate } from '../../shared/date';
 
 @Injectable()
 export class CatcherService {
@@ -14,7 +15,14 @@ export class CatcherService {
 
   private readonly modChatId = process.env.TELEGRAM_MOD_CHANNEL_ID;
 
-  private pendingEdits: Record<string, any> = {};
+  private pendingEdits: Record<string, {
+    order: any;
+    timer?: NodeJS.Timeout;
+    messageId?: number;
+    messageText?: string;
+  }> = {};
+
+  private readonly moderationTimeoutMs = 10 * 60 * 1000;
 
   constructor() {
     const tgToken = process.env.TELEGRAM_CATCHER_TOKEN;
@@ -42,7 +50,7 @@ export class CatcherService {
       let sender = senderMatch ? senderMatch[1].trim() : 'не указано';
       
       const sourceMatch = text.match(/📦 Источник:\s*(.+)/);
-      const source = sourceMatch?.[1];
+      const source = (sourceMatch?.[1] || 'group').trim();
 
       if (source === 'vk') {
         sender = sender.startsWith('http')
@@ -69,7 +77,7 @@ export class CatcherService {
       }
 
       if (isEditedJSON) {
-        this.pendingEdits[order.orderId] = order;
+        this.pendingEdits[order.orderId] = { order };
         await this.sendToModeratorWithButtons(order.orderId, order);
         this.logger.log(`[CatcherService] channel_post: resent edited orderId=${order.orderId} with buttons`);
         return;
@@ -94,7 +102,8 @@ export class CatcherService {
         let parsedOrder = await parseOrderWithGigaChat(cleanText, gigaKey!);
         parsedOrder.employer_name = sender;
         parsedOrder.isEditing = false;
-        this.pendingEdits[orderId] = parsedOrder;
+        parsedOrder.source = source;
+        this.pendingEdits[orderId] = { order: parsedOrder };
 
         await this.sendToModeratorWithButtons(orderId, parsedOrder);
         this.logger.log(`channel_post: sent parsed orderId=${orderId} to moderator with buttons`);
@@ -116,7 +125,8 @@ export class CatcherService {
           const orderId = parts[1];
           const backendUrl = process.env.MAIN_BACKEND_URL;
 
-          const order = this.pendingEdits?.[orderId];
+          const entry = this.pendingEdits?.[orderId];
+          const order = entry?.order;
           if (!order) {
             this.logger.warn(`⚠️ Не найден заказ для orderId=${orderId}`);
             await ctx.answerCbQuery('⚠️ Данные заказа не найдены');
@@ -133,8 +143,10 @@ export class CatcherService {
           }
 
           try {
-            this.logger.log(`📡 Попытка отправки запроса на ${backendUrl}/order/create-from-bot`);
-            const response = await axios.post(`${backendUrl}/order/create-from-bot`, { order });
+            this.logger.log(`📡 Попытка отправки запроса на ${backendUrl}/order/create-from-bot-without-sending`);
+            const response = await axios.post(`${backendUrl}/order/create-from-bot-without-sending`, {
+              order: this.appendEmployerLinkToDescription(order),
+            });
 
             if (response.data?.success) {
               this.logger.log(`✅ Order ${orderId} успешно добавлен в базу`);
@@ -150,12 +162,14 @@ export class CatcherService {
             await ctx.answerCbQuery('❌ Промах! Мяч улетел мимо!');
           }
 
+          this.clearModerationTimer(orderId);
           delete this.pendingEdits?.[orderId];
         }
 
         // --- ОТКЛОНЕНИЕ ---
         if (data.startsWith('reject_')) {
           const orderId = data.split('_')[1];
+          this.clearModerationTimer(orderId);
           delete this.pendingEdits?.[orderId];
           await ctx.editMessageText(`${msg.text}\n\n❌ Мяч не засчитан судьями! Заказ отклонён`, { parse_mode: 'HTML' });
           await ctx.answerCbQuery('❌ Не засчитан!');
@@ -173,7 +187,7 @@ export class CatcherService {
           }
 
           const editableJSON = {
-            ...entry,
+            ...entry.order,
             orderId,
           };
 
@@ -183,7 +197,7 @@ export class CatcherService {
           );
           await ctx.reply('```json\n' + JSON.stringify(editableJSON, null, 2) + '\n```', { parse_mode: 'Markdown' });
 
-          delete this.pendingEdits[orderId];
+          this.scheduleAutoApprove(orderId);
           this.logger.log(`callback_query: orderId=${orderId} sent as editable JSON to moderator`);
         }
 
@@ -208,20 +222,23 @@ export class CatcherService {
 <b>✨ Новое объявление!</b>
 <b>${order.title}</b>
 
-📝 ${cleanDescription(order.description)}
-📅 Дата: ${order.date || 'не указано'}
-📍 Адрес: ${order.address || 'не указано'}
-💰 Оплата: ${order.budget || 'не указано'}
-⏰ Время: ${order.startTime && order.hours
+📝 Информация заказа: ${cleanDescription(order.description)}
+📅 Дата: ${formatDate(order.date) || 'не указано'}
+⏰ Время (когда ждут человека): ${order.startTime && order.hours
         ? `с ${order.startTime} до ${calculateEndTime(order.startTime, order.hours)} (${order.hours} ч.)`
         : order.startTime || 'не указано'}
+📍 Адрес: ${order.address || 'не указано'}
+💰 Цена: ${this.formatPayment(order)}
+🕒 Количество часов: ${order.hours ? `${order.hours} ч.` : 'не указано'}
 
 👤 Отправитель: ${order.employer_name}
+🔗 Ссылка на заказчика: ${order.employer_name || 'не указано'}
+📦 Источник: ${order.source || 'group'}
 
 🧤🧤🧤🧤🧤🧤🧤🧤🧤🧤
 `;
 
-    await this.tgBot.telegram.sendMessage(this.modChatId, msg, {
+    const sent = await this.tgBot.telegram.sendMessage(this.modChatId, msg, {
       parse_mode: 'HTML',
       reply_markup: {
         inline_keyboard: [[
@@ -231,5 +248,96 @@ export class CatcherService {
         ]]
       }
     });
+
+    const entry = this.pendingEdits[orderId];
+    if (entry) {
+      entry.messageId = (sent as any)?.message_id;
+      entry.messageText = msg;
+      this.scheduleAutoApprove(orderId);
+    }
+  }
+
+  private scheduleAutoApprove(orderId: string) {
+    const entry = this.pendingEdits[orderId];
+    if (!entry) return;
+    this.clearModerationTimer(orderId);
+    entry.timer = setTimeout(() => {
+      void this.autoApprove(orderId);
+    }, this.moderationTimeoutMs);
+  }
+
+  private clearModerationTimer(orderId: string) {
+    const entry = this.pendingEdits[orderId];
+    if (entry?.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+    }
+  }
+
+  private async autoApprove(orderId: string) {
+    const entry = this.pendingEdits[orderId];
+    if (!entry) return;
+
+    const backendUrl = process.env.MAIN_BACKEND_URL;
+    const order = entry.order;
+
+    try {
+      this.logger.log(`⏱️ Автопубликация orderId=${orderId}`);
+      const response = await axios.post(`${backendUrl}/order/create-from-bot-without-sending`, {
+        order: this.appendEmployerLinkToDescription(order),
+      });
+      if (!response.data?.success) {
+        throw new Error(response.data?.error || 'Неизвестная ошибка при автопубликации');
+      }
+
+      if (this.tgBot && this.modChatId && entry.messageId && entry.messageText) {
+        await this.tgBot.telegram.editMessageText(
+          this.modChatId,
+          entry.messageId,
+          undefined,
+          `${entry.messageText}\n\n⏱️ Автопубликация через 10 минут без правок`,
+          { parse_mode: 'HTML' }
+        );
+      }
+    } catch (err) {
+      this.logger.error(`❌ Ошибка при автопубликации orderId=${orderId}`, err as Error);
+    } finally {
+      this.clearModerationTimer(orderId);
+      delete this.pendingEdits[orderId];
+    }
+  }
+
+  private formatPayment(order: any): string {
+    const budget = typeof order.budget === 'number' ? order.budget : Number(order.budget);
+    const hours = typeof order.hours === 'number' ? order.hours : Number(order.hours);
+
+    if (order.paymentType === 'hourly') {
+      if (budget && hours) {
+        const rate = Math.round(budget / hours);
+        return `Почасовая (${rate}р/час, ${hours} ч = ${budget}р)`;
+      }
+      if (budget) return `Почасовая (${budget}р/час)`;
+      return 'Почасовая (не указано)';
+    }
+
+    if (budget) return `Сдельная (${budget}р)`;
+    return 'Сдельная (не указано)';
+  }
+
+  private appendEmployerLinkToDescription(order: any): any {
+    const link = order?.employer_name;
+    if (!link) return order;
+
+    const tail = `\n\nСсылка на заказчика: ${link}`;
+    const description = order.description || '';
+
+    if (description.includes(link) || description.includes('Ссылка на заказчика')) {
+      return order;
+    }
+
+    return {
+      ...order,
+      description: `${description}${tail}`,
+    };
   }
 }
