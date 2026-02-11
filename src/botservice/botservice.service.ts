@@ -60,6 +60,7 @@ export class BotserviceService {
 
 📝 <b>Описание:</b> ${cleanDescription(order.description)}
 
+
 ⏰ <b>Когда ждут:</b> ${timeInfo}
 📅 <b>Дата:</b> ${formatDate(order.date) || 'не указано'}
 📍 <b>Адрес:</b> ${order.address || 'не указано'}
