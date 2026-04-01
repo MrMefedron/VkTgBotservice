@@ -32,10 +32,10 @@ export class CatcherService {
       this.logger.log('🤖 Catcher Telegram bot started');
     }
 
-    this.listenToModChat();
+    void this.listenToModChat();
   }
 
-  private listenToModChat() {
+  private async listenToModChat() {
     if (!this.tgBot || !this.modChatId) {
       this.logger.warn('⚠️ Catcher Telegram not configured');
       return;
@@ -209,8 +209,26 @@ export class CatcherService {
       }
     });
 
-    this.tgBot.launch();
-    this.logger.log('🎯 Catcher listening to moderator chat');
+    try {
+      await this.tgBot.launch();
+      this.logger.log('🎯 Catcher listening to moderator chat');
+    } catch (err) {
+      this.logTelegramLaunchError(err, 'Catcher');
+    }
+  }
+
+  private logTelegramLaunchError(err: unknown, botName: string) {
+    const description =
+      typeof err === 'object' && err !== null && 'response' in err
+        ? (err as { response?: { description?: string } }).response?.description
+        : undefined;
+
+    if (description?.includes('terminated by other getUpdates request')) {
+      this.logger.warn(`⚠️ ${botName} Telegram bot is already running in another process`);
+      return;
+    }
+
+    this.logger.error(`❌ Failed to launch ${botName} Telegram bot`, err as Error);
   }
 
   private async sendToModeratorWithButtons(orderId: string, order: any) {

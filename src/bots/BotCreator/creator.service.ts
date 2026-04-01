@@ -80,8 +80,24 @@ export class CreatorService {
         mongo.connect();
         this.bot = new Telegraf(token);
         this.init();
-        this.bot.launch();
+        this.bot.launch().catch((err) => {
+            this.logTelegramLaunchError(err, 'Creator');
+        });
         this.logger.log('🤖 OrderCreatorBot started');
+    }
+
+    private logTelegramLaunchError(err: unknown, botName: string) {
+        const description =
+            typeof err === 'object' && err !== null && 'response' in err
+                ? (err as { response?: { description?: string } }).response?.description
+                : undefined;
+
+        if (description?.includes('terminated by other getUpdates request')) {
+            this.logger.warn(`⚠️ ${botName} Telegram bot is already running in another process`);
+            return;
+        }
+
+        this.logger.error(`❌ Failed to launch ${botName} Telegram bot`, err as Error);
     }
 
     private init() {
