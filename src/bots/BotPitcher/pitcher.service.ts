@@ -26,7 +26,9 @@ export class PitcherService {
       this.logger.log('🤖 Pitcher VK bot started');
     }
 
-    this.listen();
+    void this.listen().catch((err) => {
+      this.logTelegramLaunchError(err, 'Pitcher');
+    });
   }
 
   private async listen() {
@@ -81,8 +83,26 @@ export class PitcherService {
       await this.vk.updates.start().catch(err => this.logger.error('🚨 VK updates error', err));
     }
 
-    await this.tgBot.launch();
-    this.logger.log('🎯 Pitcher listening to Telegram & VK');
+    try {
+      await this.tgBot.launch();
+      this.logger.log('🎯 Pitcher listening to Telegram & VK');
+    } catch (err) {
+      this.logTelegramLaunchError(err, 'Pitcher');
+    }
+  }
+
+  private logTelegramLaunchError(err: unknown, botName: string) {
+    const description =
+      typeof err === 'object' && err !== null && 'response' in err
+        ? (err as { response?: { description?: string } }).response?.description
+        : undefined;
+
+    if (description?.includes('terminated by other getUpdates request')) {
+      this.logger.warn(`⚠️ ${botName} Telegram bot is already running in another process`);
+      return;
+    }
+
+    this.logger.error(`❌ Failed to launch ${botName} Telegram bot`, err as Error);
   }
 
   private async sendToModerator(text: string, user: any, source: 'telegram' | 'vk') {

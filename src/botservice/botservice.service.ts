@@ -4,6 +4,16 @@ import { VK } from 'vk-io';
 import { cleanDescription } from '../shared/cleaning';
 import { calculateEndTime } from '../shared/time';
 import { formatDate } from '../shared/date';
+import { JobForm } from './interfaces/botservice.interface';
+
+const jobFormLabels: Record<keyof JobForm, string> = {
+  people: 'Кто нужен',
+  work: 'Что делать',
+  duration: 'На сколько',
+  address: 'Адрес',
+  contact: 'Контакт',
+  contact_type: 'Тип контакта',
+};
 
 @Injectable()
 export class BotserviceService {
@@ -11,6 +21,7 @@ export class BotserviceService {
 
   private tgBot: Telegraf | null = null;
   private vk: VK | null = null;
+  private andreId: string | null = null;
 
   private telegramChatIds: number[] = [];
   private vkChatIds: number[] = [];
@@ -28,6 +39,10 @@ export class BotserviceService {
 
     if (process.env.VK_CHAT_IDS) {
       this.vkChatIds = process.env.VK_CHAT_IDS.split(',').map(Number);
+    }
+
+    if (process.env.ANDRE_ID) {
+      this.andreId = process.env.ANDRE_ID.trim();
     }
   }
 
@@ -116,6 +131,67 @@ export class BotserviceService {
     }
 
     return { success: true };
+  }
+
+  async sendJobFormToAndre(form: JobForm) {
+    if (!this.vk) {
+      this.logger.error('VK bot is not configured');
+      return { success: false, error: 'VK bot is not configured' };
+    }
+
+    if (!this.andreId) {
+      this.logger.error('ANDRE_ID is not configured');
+      return { success: false, error: 'ANDRE_ID is not configured' };
+    }
+
+    const message = this.formatJobFormForVK(form);
+
+    try {
+      const peerId = await this.resolveVkPeerId(this.andreId);
+
+      await this.vk.api.messages.send({
+        peer_id: peerId,
+        message,
+        random_id: Date.now(),
+      });
+
+      this.logger.log(`📨 Job form sent to VK user ${this.andreId}`);
+      return { success: true };
+    } catch (err) {
+      this.logger.error(`❌ Failed to send job form to VK user ${this.andreId}`, err);
+      return { success: false, error: 'Failed to send message to VK' };
+    }
+  }
+
+  private async resolveVkPeerId(target: string): Promise<number> {
+    const normalizedTarget = target.trim().replace(/^@/, '');
+    const numericTarget = Number(normalizedTarget);
+
+    if (!Number.isNaN(numericTarget)) {
+      return numericTarget;
+    }
+
+    if (!this.vk) {
+      throw new Error('VK bot is not configured');
+    }
+
+    const users = await this.vk.api.users.get({
+      user_ids: [normalizedTarget],
+    });
+
+    const userId = users[0]?.id;
+    if (!userId) {
+      throw new Error(`VK user not found: ${target}`);
+    }
+
+    return userId;
+  }
+
+  private formatJobFormForVK(form: JobForm): string {
+    const lines = (Object.keys(jobFormLabels) as Array<keyof JobForm>)
+      .map((key) => `• ${jobFormLabels[key]}: ${form[key] || 'не указано'}`);
+
+    return ['🆕 Новая заявка с формы', '', ...lines].join('\n');
   }
 
   private formatPayment(order: any): string {
